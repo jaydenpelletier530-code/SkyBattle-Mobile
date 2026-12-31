@@ -17,7 +17,8 @@ const cars = [
 ];
 let scene, camera, renderer, clock, carRoot, wheels=[], roadCurve, roadSamples=[], terrain, water, started=false, cameraMode=0;
 let activeCar=0, speed=0, steering=0, heading=0, carPos=new THREE.Vector3(), carDir=new THREE.Vector3(0,0,-1), soundOn=false, audioCtx, engineOsc, engineGain;
-const keys = Object.create(null), touch = {gas:false,brake:false,left:false,right:false};
+let player, playerPos=new THREE.Vector3(), playerYaw=0, playerMode='foot', playerMotion=0, interaction=null, homeDoor, carDoor, steeringWheel, cityColliders=[], homeColliders=[], waveMesh, sceneTime=0;
+const homeOrigin=new THREE.Vector3(8,0,8), keys = Object.create(null), touch = {gas:false,brake:false,left:false,right:false};
 
 function heightAt(x,z){
   const ridge = (cx,cz,rx,rz,h) => h * Math.exp(-(((x-cx)/rx)**2 + ((z-cz)/rz)**2));
@@ -37,7 +38,10 @@ function init(){
     scene.add(new THREE.HemisphereLight(0xcbe5ee,0x35463c,2.25));
     const sun=new THREE.DirectionalLight(0xffdfb0,3.2); sun.position.set(-180,260,130); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048); sun.shadow.camera.left=-320;sun.shadow.camera.right=320;sun.shadow.camera.top=320;sun.shadow.camera.bottom=-320;sun.shadow.bias=-.0002;scene.add(sun);
     const fill=new THREE.DirectionalLight(0xa6c8dc,.75);fill.position.set(170,75,-210);scene.add(fill);
-    buildTerrain(); buildMountains(); buildRoad(); carPos.copy(roadSamples[0].p); heading=Math.atan2(-roadSamples[0].tan.x,-roadSamples[0].tan.z); carDir.copy(roadSamples[0].tan); buildLake(); buildForest(); buildRoadside(); buildCar(activeCar); setupMap(); resize();
+    buildNewYork(); buildHome();
+    carPos.set(homeOrigin.x,0,0); heading=-Math.PI/2; carDir.set(1,0,0);
+    playerPos.set(homeOrigin.x,0,homeOrigin.z); buildPerson(); buildCar(activeCar); setupMap(); resize();
+    camera.position.set(homeOrigin.x,3.8,homeOrigin.z+8); camera.lookAt(homeOrigin.x,1.3,homeOrigin.z);
     addEvents(); animate();
     setTimeout(()=>loading.classList.add('done'),1200);
   }catch(err){console.error(err); errorBox.style.display='grid'; errorBox.textContent='The 3D scene could not start. Please open this game in a modern browser with WebGL enabled. '+err.message;}
@@ -71,6 +75,95 @@ function buildMountains(){
     const peak=new THREE.Mesh(new THREE.ConeGeometry(r,h,6,2),makeMat(i%2?0x718c91:0x81999b,1));
     peak.position.set(x,18+h*.43,z);peak.rotation.y=rnd(0,6);scene.add(peak);
   }
+}
+function buildNewYork(){
+  scene.background=new THREE.Color(0x9cb9c7);scene.fog=new THREE.FogExp2(0x9cb9c7,.00048);
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(1250,1800),makeMat(0x59645f,1));ground.rotation.x=-Math.PI/2;ground.position.y=-.14;scene.add(ground);
+  const asphalt=makeMat(0x292f34,.96),sidewalk=makeMat(0x8c8981,.92),lineMat=new THREE.MeshBasicMaterial({color:0xe6d99c});
+  const roadStep=42, roadLength=1000;
+  for(let x=-252;x<=252;x+=roadStep){const road=new THREE.Mesh(new THREE.BoxGeometry(12,.12,roadLength),asphalt);road.position.set(x,-.045,0);scene.add(road);for(const s of [-1,1]){const curb=new THREE.Mesh(new THREE.BoxGeometry(5,.24,roadLength),sidewalk);curb.position.set(x+s*8.5,.02,0);scene.add(curb);}}
+  for(let z=-420;z<=420;z+=roadStep){const road=new THREE.Mesh(new THREE.BoxGeometry(540,.12,12),asphalt);road.position.set(0,-.045,z);scene.add(road);for(const s of [-1,1]){const curb=new THREE.Mesh(new THREE.BoxGeometry(540,.24,5),sidewalk);curb.position.set(0,.02,z+s*8.5);scene.add(curb);}}
+  // Long grid of Manhattan-style blocks, with varied brick, stone and glass towers.
+  const buildingMats=[0x79736e,0x927c6a,0xaaa18e,0x6f7878,0x866c61,0xb0a38e,0x667277].map(c=>makeMat(c,.84));
+  const buildings=new THREE.Group(), windowGeo=new THREE.BoxGeometry(1,.72,.055), windowMat=new THREE.MeshStandardMaterial({color:0x9cc7d0,roughness:.24,metalness:.35,emissive:0x344c50,emissiveIntensity:.28});
+  const windowSlots=[];let seed=73491;const random=()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};
+  for(let gx=-5;gx<=5;gx++)for(let gz=-10;gz<=10;gz++){
+    const cx=gx*roadStep+roadStep/2,cz=gz*roadStep+roadStep/2;
+    if(Math.abs(cx-homeOrigin.x)<25&&cz<32&&cz>-22)continue;
+    const count=1+(random()>.56?1:0);
+    for(let n=0;n<count;n++){
+      const x=cx+(n?((random()-.5)*16):0),z=cz+(n?((random()-.5)*16):0),w=n?10+random()*5:20+random()*5,d=n?10+random()*5:20+random()*5;
+      const floors=3+Math.floor(random()*19),h=floors*2.15+1.5,base=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),buildingMats[Math.floor(random()*buildingMats.length)]);
+      base.position.set(x,h/2,z);base.castShadow=true;base.receiveShadow=true;buildings.add(base);cityColliders.push({x,z,hx:w*.5+1,hz:d*.5+1});
+      const front=(sideX,sideZ,rot)=>{for(let floor=1;floor<floors;floor++)for(let col=0;col<Math.max(2,Math.floor(w/3));col++){
+        const px=x+(col-(Math.max(2,Math.floor(w/3))-1)/2)*2.65,pz=z+sideZ*(d/2+.035),py=floor*2.15;
+        windowSlots.push({x:px,y:py,z:pz,ry:0});
+      }};
+      front(0,1,0);
+      for(let floor=1;floor<floors;floor++)for(let col=0;col<Math.max(2,Math.floor(d/3));col++)windowSlots.push({x:x+w/2+.035,y:floor*2.15,z:z+(col-(Math.max(2,Math.floor(d/3))-1)/2)*2.65,ry:Math.PI/2});
+      // Fire escapes on selected brick facades.
+      if(random()>.72){for(let floor=1;floor<floors;floor+=2){const rail=new THREE.Mesh(new THREE.BoxGeometry(w*.55,.08,.08),makeMat(0x45494a,.65,{metalness:.65}));rail.position.set(x,h-floor*2.15,z+d/2+.12);buildings.add(rail);}}
+    }
+  }
+  scene.add(buildings);
+  const windows=new THREE.InstancedMesh(windowGeo,windowMat,windowSlots.length),dummy=new THREE.Object3D();
+  windowSlots.forEach((v,i)=>{dummy.position.set(v.x,v.y,v.z);dummy.rotation.y=v.ry;dummy.updateMatrix();windows.setMatrixAt(i,dummy.matrix);});windows.instanceMatrix.needsUpdate=true;scene.add(windows);
+  // Deep, animated rivers bracket the city; the central island keeps the opening district readable.
+  const waterMat=new THREE.MeshPhysicalMaterial({color:0x286a83,roughness:.12,metalness:.2,clearcoat:1,clearcoatRoughness:.08,transparent:true,opacity:.96});
+  for(const [x,z,w,d] of [[-300,0,85,1100],[300,0,85,1100],[0,-500,700,110],[0,500,700,110]]){
+    const river=new THREE.Mesh(new THREE.PlaneGeometry(w,d,36,36),waterMat);river.rotation.x=-Math.PI/2;river.position.set(x,-.22,z);river.userData.wave=true;scene.add(river);if(!waveMesh)waveMesh=river;
+  }
+  // Skyline silhouettes beyond the first playable neighborhoods.
+  const distant=new THREE.Group();for(let i=0;i<75;i++){const w=10+random()*20,h=35+random()*130,d=10+random()*18,m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),buildingMats[Math.floor(random()*buildingMats.length)]);const side=i%2?1:-1;m.position.set(side*(285+random()*120),h/2,-390+random()*780);distant.add(m);}scene.add(distant);
+  buildStreetTrees(random);
+  const labelCanvas=document.createElement('canvas');labelCanvas.width=512;labelCanvas.height=128;const ctx=labelCanvas.getContext('2d');ctx.fillStyle='#efe8d8';ctx.font='bold 54px sans-serif';ctx.fillText('MANHATTAN  ·  NYC',20,82);const sign=new THREE.Mesh(new THREE.PlaneGeometry(11,2.7),new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(labelCanvas),transparent:true,side:THREE.DoubleSide}));sign.position.set(15,4,0);sign.rotation.y=-Math.PI/2;scene.add(sign);
+}
+function buildStreetTrees(random){
+  const trunkMat=makeMat(0x59483b,.96),leafMats=[0x355f4b,0x47724f,0x62845a,0x75875b].map(c=>makeMat(c,.9));
+  const trunkGeo=new THREE.CylinderGeometry(.16,.27,4.2,7),branchGeo=new THREE.CylinderGeometry(.055,.11,1.65,5),leafGeo=new THREE.IcosahedronGeometry(1,1);
+  const trees=new THREE.Group();
+  for(let i=0;i<150;i++){
+    const z=-390+random()*780,x=(random()>.5?1:-1)*(12+random()*2),root=new THREE.Group();root.position.set(x,0,z);root.rotation.y=random()*6.28;trees.add(root);
+    const trunk=new THREE.Mesh(trunkGeo,trunkMat);trunk.position.y=2.1;trunk.castShadow=true;root.add(trunk);
+    for(let b=0;b<5;b++){const ang=b/5*Math.PI*2,len=1.2+random()*.65,branch=new THREE.Mesh(branchGeo,trunkMat);branch.position.set(Math.sin(ang)*.62,2.7+b%2*.25,Math.cos(ang)*.62);branch.rotation.z=Math.cos(ang)*.72;branch.rotation.x=Math.sin(ang)*.72;root.add(branch);
+      for(let k=0;k<3;k++){const leaf=new THREE.Mesh(leafGeo,leafMats[Math.floor(random()*leafMats.length)]);leaf.position.set(Math.sin(ang)*(1.2+k*.35),3.1+(k%2)*.55,Math.cos(ang)*(1.2+k*.35));leaf.scale.set(.62+random()*.4,.65+random()*.42,.65+random()*.35);leaf.castShadow=true;root.add(leaf);}
+    }
+  }
+  scene.add(trees);
+}
+function buildHome(){
+  const wall=makeMat(0xd8d0bd,.93),trim=makeMat(0x86664d,.78),wood=makeMat(0x765844,.76),rug=makeMat(0x7c3e37,.98),screen=makeMat(0x11181c,.2,{emissive:0x10232b,emissiveIntensity:.5});
+  const add=(g,mat,x,y,z,collide=false)=>{const m=new THREE.Mesh(g,mat);m.position.set(homeOrigin.x+x,y,homeOrigin.z+z);m.castShadow=true;m.receiveShadow=true;scene.add(m);if(collide)homeColliders.push({x:homeOrigin.x+x,z:homeOrigin.z+z,hx:g.parameters.width?g.parameters.width/2:.5,hz:g.parameters.depth?g.parameters.depth/2:.5});return m;};
+  const box=(w,h,d,mat,x,y,z,collide=false)=>add(new THREE.BoxGeometry(w,h,d),mat,x,y,z,collide);
+  box(18,.3,14,makeMat(0xb7a58d),0,-.16,0);
+  box(18,.25,14,makeMat(0x403b36),0,3.55,0);
+  // Exterior walls leave a real doorway; the player cannot pass through the solid sections.
+  box(18,3.5,.32,wall,0,1.7,-7,true);box(7.5,3.5,.32,wall,-5.25,1.7,7,true);box(7.5,3.5,.32,wall,5.25,1.7,7,true);
+  box(.32,3.5,14,wall,-9,1.7,0,true);box(.32,3.5,14,wall,9,1.7,0,true);
+  // Interior partitions carve out a bedroom and complete bathroom while keeping doorways clear.
+  box(.18,3,5.2,wall,-4,1.5,-4.4,true);box(.18,3,3.6,wall,-4,1.5,4.9,true);
+  box(4.5,3,.18,wall,-6.25,1.5,-7,true);box(4.5,3,.18,wall,-6.25,1.5,-1.8,true);
+  box(.18,3,4.5,wall,4,1.5,-4.7,true);box(.18,3,3.8,wall,4,1.5,5.1,true);
+  // Hinged front door, opened with E before walking out.
+  homeDoor=new THREE.Group();homeDoor.position.set(homeOrigin.x-.95,0,homeOrigin.z+6.82);scene.add(homeDoor);
+  const door=new THREE.Mesh(new THREE.BoxGeometry(1.9,2.65,.16),wood);door.position.set(.95,1.35,0);door.castShadow=true;homeDoor.add(door);
+  box(.16,3.1,.25,trim,-1.08,1.55,7);box(.16,3.1,.25,trim,1.08,1.55,7);box(2.3,.16,.28,trim,0,3.05,7);
+  // Living room: rug, couch, coffee table, TV and lamp.
+  box(6,.045,4,rug,0,.025,-.2);box(3.9,.65,1.25,makeMat(0x536d70),0,.55,-2.1,true);box(3.9,.8,.42,makeMat(0x536d70),0,1.15,-2.55,true);box(.42,.85,1.25,makeMat(0x536d70),-1.72,.8,-2.1,true);box(.42,.85,1.25,makeMat(0x536d70),1.72,.8,-2.1,true);
+  box(2.5,.22,1.15,wood,0,.45,.15,true);box(2.35,.07,1,trim,0,.58,.15);box(3.5,1.9,.18,wood,0,1.65,-6.55);box(3.05,1.55,.09,screen,0,1.7,-6.43);
+  const lampBase=new THREE.Mesh(new THREE.CylinderGeometry(.22,.28,.12,12),trim);lampBase.position.set(3.1,.08,-2);scene.add(lampBase);const pole=new THREE.Mesh(new THREE.CylinderGeometry(.045,.06,2.4,8),trim);pole.position.set(3.1,1.3,-2);scene.add(pole);const shade=new THREE.Mesh(new THREE.ConeGeometry(.5,.55,12,1,true),makeMat(0xe4c895,.8,{side:THREE.DoubleSide,emissive:0x42321b}));shade.position.set(3.1,2.55,-2);scene.add(shade);
+  // Kitchen counters, cabinets, sink and fridge.
+  for(let i=0;i<3;i++){box(1.65,.9,.72,makeMat(0x786956),6.7,.48,-2.8+i*1.05,true);box(1.65,.16,.76,makeMat(0xc0b5a2),6.7,1.02,-2.8+i*1.05);box(1.55,.8,.35,makeMat(0xeee7d9),6.7,2.65,-2.8+i*1.05);}
+  box(1.4,2.5,1.35,makeMat(0xc9d2d3,.36,{metalness:.35}),7.65,1.25,4.8,true);box(2.6,.18,.7,makeMat(0x30363a),6.45,1.15,2.1,true);
+  // Bedroom, bed, pillows and side tables.
+  box(4.6,.055,4.2,makeMat(0x546978),6.45,.04,-4.6);box(3.3,.5,3.2,makeMat(0xe8e1d3),6.2,.35,-4.2,true);box(3.35,.22,.85,makeMat(0x617c91),6.2,.68,-5.35);box(1.3,.2,.65,makeMat(0xf4eee3),5.25,.78,-5.42);box(1.3,.2,.65,makeMat(0xf4eee3),6.75,.78,-5.42);
+  box(1.05,.75,1,wood,8,.4,-6,true);box(1.05,.75,1,wood,4.7,.4,-6,true);
+  // Bathroom fixtures and tile floor in the rear-left room.
+  box(4.2,.035,4.4,makeMat(0x9aa9a5),-6.35,.02,-4.2);box(1.9,.85,1.35,makeMat(0xf2f1e9,.22),-7.15,.42,-5.3,true);box(1.3,.9,1.1,makeMat(0xf3f1e8,.2),-5.15,.45,-2.4,true);box(1.1,1.5,.14,screen,-5.15,1.55,-3.03);
+  // A few framed pictures make the small starter home feel lived-in.
+  for(const [x,z,c] of [[-2,-6.78,0xb77250],[2,-6.78,0x668294],[8,-1.9,0x758c70]]){const frame=box(1.15,.82,.09,trim,x,2.35,z);const art=box(.98,.65,.035,makeMat(c),x,2.35,z+.055);}
+  // Door and furniture colliders have a little clearance for the character capsule.
+  homeColliders.push({x:homeOrigin.x,z:homeOrigin.z-7.05,hx:9,hz:.35},{x:homeOrigin.x-9.05,z:homeOrigin.z,hx:.35,hz:7},{x:homeOrigin.x+9.05,z:homeOrigin.z,hx:.35,hz:7});
 }
 function createRoadCurve(){
   const pts=[[0,0,220],[115,0,195],[177,0,95],[155,0,-15],[75,0,-167],[-65,0,-207],[-170,0,-140],[-183,0,-20],[-125,0,110],[-50,0,205]].map(p=>new THREE.Vector3(...p));
@@ -125,7 +218,7 @@ function buildRoadside(){
   const deck=new THREE.Mesh(new THREE.BoxGeometry(15,.6,8),makeMat(0x765540));deck.position.set(178,heightAt(178,-75)+1,-75);deck.castShadow=true;scene.add(deck);
   for(let i=0;i<4;i++){const rail=new THREE.Mesh(new THREE.BoxGeometry(.16,.16,8),makeMat(0xb79770));rail.position.set(171+i*2.35,deck.position.y+1,-75);scene.add(rail);}
   const sign=new THREE.Mesh(new THREE.BoxGeometry(4,1.5,.18),makeMat(0x264d48));sign.position.set(6,heightAt(6,203)+2.4,203);sign.rotation.y=.12;scene.add(sign);
-  const label=document.createElement('canvas');label.width=512;label.height=128;const ctx=label.getContext('2d');ctx.fillStyle='#f0dfb8';ctx.font='bold 42px sans-serif';ctx.fillText('KOOTENAY  /  04',18,78);const tex=new THREE.CanvasTexture(label);const board=new THREE.Mesh(new THREE.PlaneGeometry(3.8,.95),new THREE.MeshBasicMaterial({map:tex,transparent:true}));board.position.set(6,heightAt(6,203)+2.4,202.89);scene.add(board);
+  const label=document.createElement('canvas');label.width=512;label.height=128;const ctx=label.getContext('2d');ctx.fillStyle='#f0dfb8';ctx.font='bold 42px sans-serif';ctx.fillText('MANHATTAN  /  01',18,78);const tex=new THREE.CanvasTexture(label);const board=new THREE.Mesh(new THREE.PlaneGeometry(3.8,.95),new THREE.MeshBasicMaterial({map:tex,transparent:true}));board.position.set(6,heightAt(6,203)+2.4,202.89);scene.add(board);
 }
 
 function buildCar(index){
@@ -148,7 +241,64 @@ function buildCar(index){
     wheels.push({pivot,front:z<0,spin:wheel,hub});
   }
   const spoiler=box(1.65,.08,.28,paint,0,1.24,2.04);spoiler.rotation.x=-.12;
+  // Add a detailed transparent cabin, visible interior, and animated steering wheel.
+  const doorGlass=new THREE.MeshPhysicalMaterial({color:0x8fb1b8,roughness:.08,metalness:.12,transparent:true,opacity:.28,transmission:.45,thickness:.06,side:THREE.DoubleSide,depthWrite:false});
+  for(const s of [-1,1]){
+    box(.055,.58,1.05,doorGlass,s*.91,1.22,-.15);
+  }
+  box(.62,.38,.42,dark,0,1.04,.42);
+  steeringWheel=new THREE.Group();steeringWheel.position.set(.46,1.28,-.22);steeringWheel.rotation.x=-Math.PI*.18;carRoot.add(steeringWheel);
+  const wheelRing=new THREE.Mesh(new THREE.TorusGeometry(.22,.035,8,24),dark);steeringWheel.add(wheelRing);
+  for(let i=0;i<3;i++){const spoke=new THREE.Mesh(new THREE.BoxGeometry(.38,.025,.025),trim);spoke.rotation.z=i*Math.PI*2/3;steeringWheel.add(spoke);}
+  carDoor=new THREE.Group();carDoor.position.set(.96,.72,.72);carRoot.add(carDoor);
+  const doorPanel=new THREE.Mesh(new THREE.BoxGeometry(.08,.82,1.32),paint);doorPanel.position.set(.02,.16,-.4);doorPanel.castShadow=true;carDoor.add(doorPanel);
   carRoot.position.copy(carPos);carRoot.rotation.y=heading;scene.add(carRoot);
+  if(!playerMode||playerMode==='foot')playerPositionFromCar();
+}
+function buildPerson(){
+  if(player)scene.remove(player);player=new THREE.Group();
+  const skin=makeMat(0x9a6748,.72),hair=makeMat(0x241a16,.9),shirt=makeMat(0x3e7180,.82),pants=makeMat(0x252d35,.88),shoe=makeMat(0x171719,.72);
+  const mesh=(g,m)=>{const v=new THREE.Mesh(g,m);v.castShadow=true;v.receiveShadow=true;player.add(v);return v};
+  const torso=mesh(new THREE.CapsuleGeometry(.42,1.05,8,12),shirt);torso.position.y=1.72;
+  mesh(new THREE.SphereGeometry(.35,20,16),skin).position.set(0,2.78,0);
+  const hairMesh=mesh(new THREE.SphereGeometry(.365,18,12,0,Math.PI*2,0,Math.PI*.48),hair);hairMesh.position.set(0,2.92,0);
+  mesh(new THREE.CylinderGeometry(.12,.14,.32,10),skin).position.set(0,2.42,0);
+  for(const s of [-1,1]){
+    const arm=mesh(new THREE.CapsuleGeometry(.105,.72,6,8),skin);arm.position.set(s*.58,1.7,0);arm.rotation.z=s*.09;arm.name=s<0?'leftArm':'rightArm';
+    const leg=mesh(new THREE.CapsuleGeometry(.16,.82,6,8),pants);leg.position.set(s*.22,.78,0);leg.name=s<0?'leftLeg':'rightLeg';
+    const foot=mesh(new THREE.BoxGeometry(.28,.16,.55),shoe);foot.position.set(s*.22,.22,.12);foot.name=s<0?'leftFoot':'rightFoot';
+  }
+  player.position.copy(playerPos);scene.add(player);playerMode='foot';
+}
+function playerPositionFromCar(){if(player&&playerMode==='car'&&carRoot)player.position.set(carPos.x,carPos.y+.05,carPos.z);}
+function isBlocked(next){
+  const radius=.34;
+  for(const c of cityColliders){if(Math.abs(next.x-c.x)<c.hx+radius&&Math.abs(next.z-c.z)<c.hz+radius)return true;}
+  for(const c of homeColliders){if(Math.abs(next.x-c.x)<c.hx+radius&&Math.abs(next.z-c.z)<c.hz+radius)return true;}
+  return false;
+}
+function updateFoot(dt){
+  const forward=keys.KeyW||keys.ArrowUp||touch.gas,back=keys.KeyS||keys.ArrowDown||touch.brake,left=keys.KeyA||keys.ArrowLeft||touch.left,right=keys.KeyD||keys.ArrowRight||touch.right;
+  if(playerMode!=='foot')return;
+  let mx=(right?1:0)-(left?1:0),mz=(back?1:0)-(forward?1:0);
+  if(mx||mz){const len=Math.hypot(mx,mz);mx/=len;mz/=len;const dy=Math.atan2(mx,mz);playerYaw=dy;const old=playerPos.clone();playerPos.x+=mx*2.55*dt;playerPos.z+=mz*2.55*dt;if(isBlocked(playerPos)){playerPos.copy(old);}playerMotion+=dt*7;}
+  player.position.set(playerPos.x,.02,playerPos.z);player.rotation.y=playerYaw;
+  const walk=Math.sin(playerMotion)*.48;
+  ['leftLeg','rightLeg','leftFoot','rightFoot','leftArm','rightArm'].forEach(name=>{const part=player.getObjectByName(name);if(part&&name.includes('Leg'))part.rotation.x=walk*(name==='leftLeg'?1:-1);if(part&&name.includes('Foot'))part.rotation.x=walk*.25*(name==='leftFoot'?1:-1);if(part&&name.includes('Arm'))part.rotation.x=-walk*(name==='leftArm'?1:-1);});
+}
+function tryEnterExit(){
+  if(playerMode==='foot'){
+    const distance=playerPos.distanceTo(carPos);if(distance<3.4){speed=0;interaction='door-open';notify('Opening door…');}
+  }else{
+    interaction='door-exit';notify('Leaving the car…');}
+}
+function updateInteraction(dt){
+  if(!interaction)return;
+  if(interaction==='door-open'||interaction==='door-exit'){
+    if(carDoor)carDoor.rotation.z=mix(carDoor.rotation.z,interaction==='door-open'?-.78:.78,clamp(dt*4.5,0,1));
+  }
+  if(interaction==='door-open'&&Math.abs((carDoor?.rotation.z||0)-(-.78))<.08){player.visible=false;playerMode='car';playerPositionFromCar();if(carDoor)carDoor.rotation.z=0;interaction=null;notify('Inside the car — use A / D or ◀ / ▶');}
+  if(interaction==='door-exit'&&Math.abs((carDoor?.rotation.z||0)-.78)<.08){const side=new THREE.Vector3(-Math.sin(heading),0,-Math.cos(heading)).multiplyScalar(-1.25);playerPos.copy(carPos).add(side);if(isBlocked(playerPos))playerPos.copy(carPos).add(new THREE.Vector3(1.25,0,0));playerMode='foot';player.visible=true;player.position.copy(playerPos);if(carDoor)carDoor.rotation.z=0;interaction=null;notify('Walking mode — W A S D');}
 }
 function startAudio(){
   if(!soundOn)return;
@@ -166,8 +316,11 @@ function updateCar(dt){
   if(forward)speed+=spec.accel*dt;else if(reverse)speed-=spec.accel*.78*dt;else speed*=Math.pow(.985,dt*60);
   speed=clamp(speed,-max*.25,max);
   const turn=(left?1:0)-(right?1:0), turnFactor=clamp(Math.abs(speed)/7,.12,1);
-  heading+=turn*spec.steer*turnFactor*dt*(speed<0?-1:1)*(handbrake?1.55:1);
+  steering=mix(steering,turn,clamp(dt*7,0,1));
+  heading+=steering*spec.steer*turnFactor*dt*(speed<0?-1:1)*(handbrake?1.55:1);
   carDir.set(-Math.sin(heading),0,-Math.cos(heading));
+  if(steeringWheel)steeringWheel.rotation.z=-steering*.72;
+  if(playerMode==='car')playerPositionFromCar();
   carPos.addScaledVector(carDir,speed*dt*(handbrake?.58:1));
   carPos.y=mix(carPos.y,heightAt(carPos.x,carPos.z)+.68,clamp(dt*7,0,1));
   carRoot.position.copy(carPos);carRoot.rotation.y=heading;
@@ -182,19 +335,26 @@ function resetCar(){
 }
 function updateCamera(dt){
   const target=new THREE.Vector3();
-  if(cameraMode===1){target.copy(carPos).addScaledVector(carDir,1.1);target.y+=1.36;camera.position.lerp(target,.22);const look=carPos.clone().addScaledVector(carDir,15);look.y+=1.15;camera.lookAt(look);camera.fov=75;}
+  if(playerMode==='foot'){
+    target.copy(playerPos);target.y+=2.4;
+    const back=new THREE.Vector3(-Math.sin(playerYaw)*5,3.2,-Math.cos(playerYaw)*5);
+    camera.position.lerp(target.clone().add(back),1-Math.pow(.004,dt));camera.lookAt(target);camera.fov=58;
+  }else if(cameraMode===1){target.copy(carPos).addScaledVector(carDir,1.1);target.y+=1.36;camera.position.lerp(target,.22);const look=carPos.clone().addScaledVector(carDir,15);look.y+=1.15;camera.lookAt(look);camera.fov=75;}
   else{target.copy(carPos).addScaledVector(carDir,-8.6);target.y+=4.5;camera.position.lerp(target,1-Math.pow(.0007,dt));const look=carPos.clone().addScaledVector(carDir,7);look.y+=1.15;camera.lookAt(look);camera.fov=62;}
   camera.updateProjectionMatrix();
 }
 let toastTimer;
 function notify(msg){const el=$('toast');el.textContent=msg;el.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('show'),2100);}
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);if(started)updateCar(dt);if(carRoot)updateCamera(dt);renderer.render(scene,camera);}
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.05);sceneTime+=dt;
+  if(waveMesh&&waveMesh.geometry.attributes.position){const p=waveMesh.geometry.attributes.position;for(let i=0;i<p.count;i++){const x=p.getX(i),y=p.getY(i),z=p.getZ(i);p.setZ(i,z+Math.sin(sceneTime*1.1+x*.08)*.035);}p.needsUpdate=true;waveMesh.geometry.computeVertexNormals();}
+  if(started&&playerMode==='car')updateCar(dt);else updateFoot(dt);
+  updateInteraction(dt);if(carRoot&&playerMode==='car')updateCamera(dt);else if(playerMode==='foot')updateCamera(dt);renderer.render(scene,camera);}
 function resize(){if(!renderer)return;renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();}
 function setCar(index){buildCar(index);speed=0;const spec=cars[index];document.querySelectorAll('.car-option').forEach((el,i)=>el.classList.toggle('selected',i===index));notify(`${spec.name} ready to drive.`);}
 function toggleGarage(force){const panel=$('car-panel');const open=typeof force==='boolean'?force:!panel.classList.contains('open');panel.classList.toggle('open',open);}
 function addEvents(){
   addEventListener('resize',resize);
-  addEventListener('keydown',e=>{keys[e.code]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();if(e.repeat)return;if(e.code==='KeyR')resetCar();if(e.code==='KeyC')cameraMode=1-cameraMode;if(e.code==='KeyG')toggleGarage();if(/^Digit[1-4]$/.test(e.code))setCar(Number(e.code.slice(-1))-1);});
+  addEventListener('keydown',e=>{keys[e.code]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();if(e.repeat)return;if(e.code==='KeyR')resetCar();if(e.code==='KeyC')cameraMode=1-cameraMode;if(e.code==='KeyG')toggleGarage();if(e.code==='KeyE')tryEnterExit();if(/^Digit[1-4]$/.test(e.code))setCar(Number(e.code.slice(-1))-1);});
   addEventListener('keyup',e=>keys[e.code]=false);addEventListener('blur',()=>Object.keys(keys).forEach(k=>keys[k]=false));
   $('start-drive').addEventListener('click',()=>{started=true;$('intro').classList.add('hidden');$('drive-hud').classList.add('active');startAudio();notify('Easy on the throttle. The road is yours.');});
   $('garage-button').addEventListener('click',()=>toggleGarage());$('close-garage').addEventListener('click',()=>toggleGarage(false));
